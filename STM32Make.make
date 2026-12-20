@@ -136,6 +136,7 @@ USB_DEVICE/Target/usbd_conf.c
 
 CXX_SOURCES = \
 Core/Src/ADXL375.cpp \
+Core/Src/FlightState.cpp \
 Core/Src/ICM42688.cpp \
 Core/Src/MMC5983.cpp \
 Core/Src/MS5607.cpp \

@@ -32,8 +32,16 @@ struct packet {
     uint8_t voltage; // battery voltage in decivolts
     uint8_t pyros[6]; // pyro channels
     uint8_t servos[4]; // servo PWM values
-    uint8_t pad[7] = {0xFF}; // padding to make 256 bytes
+    float climbRate; // state machine climb rate estimate (m/s, positive up)
+    uint8_t flags; // bit0: high-G accel in use, bit1: apogee detected (EKF off), bit2: climb rate from GPS (else baro)
+    uint8_t pad[2] = {0xFF, 0xFF}; // padding to make 256 bytes
 } __attribute__((packed));
+
+static_assert(sizeof(packet) == 256, "log packet must stay 256 bytes");
+
+#define PACKET_FLAG_HIGHG   (1U << 0)
+#define PACKET_FLAG_APOGEE  (1U << 1)
+#define PACKET_FLAG_GPSRATE (1U << 2)
 
 extern packet dataPacket;
 

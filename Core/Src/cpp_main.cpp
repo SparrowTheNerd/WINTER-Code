@@ -24,11 +24,13 @@
 #include "sdDMA.h"
 
 #include "kalman.h"
+#include "FlightState.h"
+#include "AxisMapping.h"
 
 #include <Eigen/Dense>
 using namespace Eigen;
 
-#define CYCLE_TIME 15000 // 15.000 ms of cycles
+#define CYCLE_TIME 10000 // 10.000 ms of cycles
 
 
 
@@ -36,12 +38,13 @@ uint8_t usbTxBuf[USBBUF_MAXLEN];
 uint16_t usbTxBufLen;
 
 MMC5983 mag(&hi2c3, MMC5983::_400Hz, MMC5983::_200hz, MMC5983::_75);
-ICM42688 imu(&hi2c3, (double[3]){-0.007883,-0.034859,0.199367}, (double[3]){0,0,0}, ICM42688::_1000dps, ICM42688::_1kHz, ICM42688::_16g, ICM42688::_1kHz);
+ICM42688 imu(&hi2c3, (double[3]){-0.007883,-0.034859,0.199367}, (double[3]){-0.87637251,0.28225871,0.11080921}, ICM42688::_1000dps, ICM42688::_1kHz, ICM42688::_16g, ICM42688::_1kHz);
 MS5607 baro(&hi2c3, 0);
 ADXL375 highG(&hi2c3, 0b1100, (int8_t[3]){0,0,0});
 SFE_UBLOX_GNSS myGNSS;
 
 KalmanFilter ekf;
+FlightStateMachine flight;
 
 Vector3d dllh2denu2(Vector3d llh0, Vector3d llh);
 
@@ -65,11 +68,11 @@ int cpp_main()
 
     myGNSS.setI2COutput(COM_TYPE_UBX); // Set the I2C port to output UBX only (turn off NMEA noise)
   
-    myGNSS.setNavigationFrequency(20); // Solution rate in Hz (1-40Hz)
+    myGNSS.setNavigationFrequency(10); // Solution rate in Hz (1-40Hz)
     myGNSS.setNavigationRate(1); // How many solutions to produce a measurement (1-127)
     
     myGNSS.setAutoPVT(true); // Tell the GNSS to output each solution periodically
-    myGNSS.setDynamicModel(DYN_MODEL_PEDESTRIAN); // Set the dynamic model to airborne 1G
+    myGNSS.setDynamicModel(DYN_MODEL_AIRBORNE4g); // Set the dynamic model to airborne 4G
 
     HAL_Delay(50);
 
@@ -94,13 +97,12 @@ int cpp_main()
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
 
-    uint32_t start = DWT->CYCCNT; // Get current cycle count
-    uint32_t curr = start;
-    float t = 0;
-    uint32_t cycles = (HAL_RCC_GetHCLKFreq() / 1000000) * CYCLE_TIME; // 5.000 ms of cycles
+    uint32_t curr = DWT->CYCCNT; // Get current cycle count
+    double t = 0;
+    uint32_t cycles = (HAL_RCC_GetHCLKFreq() / 1000000) * CYCLE_TIME; // set loop time in cycles
     
     uint8_t startupSIV = myGNSS.getSIV();
-    while(startupSIV < 4 || startupSIV == 28 || startupSIV == 92) {
+    while(startupSIV < 4 || startupSIV == 28 || startupSIV == 92 || startupSIV == 127) {
         sprintf((char*)usbTxBuf, "Waiting for fix... Sats: %d", startupSIV);
         SerialPrintln(usbTxBuf);
         startupSIV = myGNSS.getSIV();
@@ -113,33 +115,68 @@ int cpp_main()
     sdInit();
 
     ekf.init(&mag, &imu, &baro, &highG, &myGNSS);
+    myGNSS.getPVT();
+    flight.init(baro.alt, (double)myGNSS.packetUBXNAVPVT->data.hMSL/1000.0, myGNSS.packetUBXNAVPVT->data.flags.bits.gnssFixOK);
     prevTime = (double)(HAL_GetTick())/1000.0;
-    uint8_t printCounter = 0;
+    double lastLogTime = -1.0e9;
+    FlightInputs fin;
 
     SerialPrintln((uint8_t*)"Starting main loop...");
 
     while(1) {
 
-        if(DWT->CYCCNT - start >= cycles) {
+        if(DWT->CYCCNT - curr >= cycles) {
             dt = (double)(DWT->CYCCNT - curr) / (double)HAL_RCC_GetHCLKFreq(); // Calculate elapsed time in s
             curr = DWT->CYCCNT; // Set current time
             t += dt;
             lipoVoltage = (float)analogReadSE(ADC_CHANNEL_10)*voltsPerBit*2.f; 
 
-            ekf.predict(dt);
-            ekf.update();
-
-            // printCounter++;
+            // --- read sensors ---
             imu.ReadIMU();
-            mag.ReadMag();
             highG.ReadAccel();
+            mag.ReadMag(); // magnetometer is logged only, not fused in the EKF
             baro.GetData();
-            if (baro.available) {
+            bool baroNew = baro.available;
+            if(baroNew) {
                 baro.Convert();
             }
-            
+            bool gpsNew = myGNSS.getPVT();
+
+            // --- navigation: EKF runs until apogee, then the state machine tracks altitude from GPS / baro ---
+            if(flight.ekfEnabled()) {
+                ekf.predict(dt);
+                ekf.update(baroNew, gpsNew);
+            }
+
+            bool highGActive;
+            fin.t = t;
+            fin.accel = SelectBodyAccel(imu.accel_ms2, highG.accel_ms2, &highGActive);
+            fin.baroNew = baroNew;
+            fin.baroAlt = baro.alt;
+            fin.gpsNew = gpsNew;
+            fin.gpsFixOK = myGNSS.packetUBXNAVPVT->data.flags.bits.gnssFixOK;
+            fin.gpsAlt = (double)myGNSS.packetUBXNAVPVT->data.hMSL/1000.0;
+            fin.gpsClimbRate = -(double)myGNSS.packetUBXNAVPVT->data.velD/1000.0;
+            fin.gpsSpeedAcc = (double)myGNSS.packetUBXNAVPVT->data.sAcc/1000.0;
+            flight.update(fin);
+
+            if(gpsNew) {
+                myGNSS.packetUBXNAVPVT->moduleQueried.moduleQueried1.bits.all = false; // flag GNSS data as consumed
+            }
+
+            // --- logging: every cycle until apogee, then at the descent rate ---
+            if(t - lastLogTime < flight.logInterval()) {
+                continue;
+            }
+            lastLogTime = t;
+
             // dataPacket.startByte = 0xFC;
             dataPacket.time = (float)t;
+            dataPacket.state = flight.state;
+            dataPacket.climbRate = (float)flight.climbRate;
+            dataPacket.flags = (highGActive ? PACKET_FLAG_HIGHG : 0)
+                             | (flight.apogeeDetected ? PACKET_FLAG_APOGEE : 0)
+                             | (flight.gpsUsed ? PACKET_FLAG_GPSRATE : 0);
             dataPacket.time_unix = 0.0f;
             for(int j = 0; j < 3; j++) {
                 dataPacket.accel[j] = (float)imu.accel_ms2[j];
@@ -147,13 +184,15 @@ int cpp_main()
                 dataPacket.mag[j] = (float)mag.mag_gauss[j];
                 dataPacket.highG[j] = (float)highG.accel_ms2[j];
             }
-            dataPacket.lat = myGNSS.getLatitude();
-            dataPacket.lon = myGNSS.getLongitude();
-            dataPacket.gpsAlt = myGNSS.getAltitude();
-            dataPacket.gpsNVel = myGNSS.getNedNorthVel();
-            dataPacket.gpsEVel = myGNSS.getNedEastVel();
-            dataPacket.gpsHeading = myGNSS.getHeading();
-            dataPacket.numsats = myGNSS.getSIV();
+
+            
+            dataPacket.lat = myGNSS.packetUBXNAVPVT->data.lat;
+            dataPacket.lon = myGNSS.packetUBXNAVPVT->data.lon;
+            dataPacket.gpsAlt = myGNSS.packetUBXNAVPVT->data.height;
+            dataPacket.gpsNVel = myGNSS.packetUBXNAVPVT->data.velN;
+            dataPacket.gpsEVel = myGNSS.packetUBXNAVPVT->data.velE;
+            dataPacket.gpsHeading = myGNSS.packetUBXNAVPVT->data.headMot;
+            dataPacket.numsats = myGNSS.packetUBXNAVPVT->data.numSV;
             dataPacket.baroAlt = (float)baro.alt;
             dataPacket.baroTemp = (float)baro.temp;
             dataPacket.voltage = (uint8_t)(lipoVoltage*10); // Convert voltage to decivolts for storage
@@ -203,3 +242,4 @@ void print_matrix(Eigen::MatrixXd X)
     }
     SerialPrintln(usbTxBuf);
 }
+
