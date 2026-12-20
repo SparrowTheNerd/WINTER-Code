@@ -11,15 +11,15 @@ Matrix3d I3 = Matrix3d::Identity();
 
 void print_matrix2(Eigen::MatrixXd X)
 {
-    uint16_t bufLen = 0;
+    static uint16_t bufLen = 0;
 
-    uint8_t nrow = X.rows();
-    uint8_t ncol = X.cols();
-    for (uint8_t i = 0; i < nrow; i++)
+    static uint8_t nrow = X.rows();
+    static uint8_t ncol = X.cols();
+    for (static uint8_t i = 0; i < nrow; i++)
     {
         bufLen += sprintf((char *)usbTxBuf2 + bufLen, "[");
 
-        for (uint8_t j = 0; j < ncol; j++)
+        for (static uint8_t j = 0; j < ncol; j++)
         {
             bufLen += sprintf((char *)usbTxBuf2 + bufLen, "%.5f", X(i, j));
 
@@ -33,15 +33,13 @@ void print_matrix2(Eigen::MatrixXd X)
 
 Quaterniond QuaternionAverage(Quaterniond q1, Quaterniond q2)
 {
-    if (std::abs((q1.conjugate() * q2).w()) > 0.9999) // if the quaternions are the same, return q1
-    {
+    if ((q1.coeffs() - q2.coeffs()).cwiseAbs().maxCoeff() < 1e-4)
         return q1;
-    }
 
-    Quaterniond r = q1.conjugate() * q2;
+    static Quaterniond r = q1.conjugate() * q2;
     // print_matrix2(r.coeffsScalarFirst());
-    double uMag = fabs(2.0 * acos(r.w()));
-    Vector3d u = r.vec() * (uMag / sin(uMag / 2.0));
+    static double uMag = fabs(2.0 * acos(r.w()));
+    static Vector3d u = r.vec() * (uMag / sin(uMag / 2.0));
     r = Quaterniond(cos(uMag / 4.0), u / uMag * sin(uMag / 4.0));
 
     return (q1 * r).normalized();
