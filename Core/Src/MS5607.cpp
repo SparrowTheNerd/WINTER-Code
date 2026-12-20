@@ -143,7 +143,7 @@ HAL_StatusTypeDef MS5607::GetData() {
  */
 void MS5607::Convert() {
     raw.dT = raw.D2 - ((uint32_t)raw.C[4] << 8);
-    raw.TEMP = (int32_t)2000 + ((int32_t)raw.dT * (int32_t)raw.C[5] >> 23);
+    raw.TEMP = (int32_t)(2000 + (((int64_t)raw.dT * (int64_t)raw.C[5]) >> 23)); // dT*C6 needs up to 41 bits (datasheet), so compute in 64-bit
 
     raw.OFF = ((int64_t)raw.C[1] << 17) + ((int64_t)raw.dT * (int64_t)raw.C[3] >> 6);
     raw.SENS = ((int64_t)raw.C[0] << 16) + ((int64_t)raw.dT * (int64_t)raw.C[2] >> 7);
@@ -152,6 +152,6 @@ void MS5607::Convert() {
 
     temp = (double)raw.TEMP / 100.0; // Convert temperature to Celsius
     pres = raw.P; // Pressure in Pa
-    alt = (double)((1.0 - pow((double)(pres) / 101325.0, 0.190284)) * 145366.45); // Altitude in meters
+    alt = (double)((1.0 - pow((double)(pres) / 101325.0, 0.190284)) * 44330.77); // Altitude in meters
     available = 0;
 }
