@@ -9,20 +9,19 @@ void KalmanFilter::init(MMC5983* mag, ICM42688* imu, MS5607* baro, ADXL375* high
     this->baro = baro;
     this->highG = highG;
     this->gnss = gnss;
-    double gOfst[3] = {0,0,0};
     double accelInit[3] = {0,0,0};
 
+    // average the accelerometer while stationary to find the initial attitude
+    // (IMU biases are precalibrated and passed to the ICM42688 constructor)
     for(int i=0; i<250; i++) {
         imu->ReadIMU();
         for(int j=0; j<3; j++) {
-            gOfst[j] += imu->gyro_dps[j];
             accelInit[j] += imu->accel_ms2[j];
         }
         baro->GetData();
         HAL_Delay(10);
     }
     for(int j=0; j<3; j++) {
-        imu->gyro_ofst[j] = gOfst[j]/250.0;
         accelInit[j] /= 250.0;
     }
 
@@ -35,19 +34,22 @@ void KalmanFilter::init(MMC5983* mag, ICM42688* imu, MS5607* baro, ADXL375* high
 
     errState.setZero();
 }
+// Sensors are read by the main loop before predict() and update() are called
 void KalmanFilter::predict(double dt) {
-    imu->ReadIMU();
-    // highG->ReadAccel();
-
-    Vector3d aRaw = MapIMU(imu->accel_ms2);
+    // Above the transition the ICM42688 (16G) is near saturation; switch to the ADXL375 (200G)
+    // and its larger measurement and bias noise
+    Vector3d aRaw = SelectBodyAccel(imu->accel_ms2, highG->accel_ms2, &highGActive);
     Vector3d wRaw = MapIMU(imu->gyro_dps)*M_PI/180.0;
+
+    double sigA = highGActive ? sigHighG : sigAccel;
+    double sigBa = highGActive ? sigBha : sigBla;
 
     intStatePriori = InertialIntegration(intState, wRaw, wBias, aRaw, aBias, dt);
 
     Quaterniond q  = Quaterniond::FromCoeffsScalarFirst (intStatePriori(0), intStatePriori(1), intStatePriori(2), intStatePriori(3));
     F = StateTransition(wRaw, aRaw, wP, aP, q, qP);
     Phi = I18 + F*dt + 0.5*F*F*dt*dt;
-    Q = noiseCovariance(dt, sigGyro, sigAccel, sigBa, sigBw, sigBm);
+    Q = noiseCovariance(dt, sigGyro, sigA, sigBa, sigBw, sigBm);
     Pn1n = Phi*P*Phi.transpose() + Q;
     // print_matrix2(F);
 
@@ -59,25 +61,26 @@ void KalmanFilter::predict(double dt) {
     // P = Pn1n;
 
 }
-void KalmanFilter::update() {
-    errState = Vector<double,18>::Zero();
+void KalmanFilter::update(bool baroNew, bool gpsNew) {
+    errState = errZero;
     P=Pn1n;
-    baro->GetData();
-    if(baro->available) {
-        baro->Convert();
+    if(baroNew) {
         BaroMeas(intStatePriori(6), baro->alt, &hB, &dB);
         kB = P*hB.transpose() / ((hB * P * hB.transpose()) + RBaro); 
         // print_matrix2(P);
         errState = errState + kB*dB;
         P = (I18 - kB * hB) * P;
+    }
 
-        ll << (double)gnss->getLatitude()/10000000.0, (double)gnss->getLongitude()/10000000.0;
+    // The fix-valid flag lives in data.flags; moduleQueried.*.gnssFixOK only tracks whether that field has been read yet.
+    if(gpsNew && gnss->packetUBXNAVPVT->data.flags.bits.gnssFixOK) { // only fuse GNSS data with a valid fix
+        ll << (double)gnss->packetUBXNAVPVT->data.lat/10000000.0, (double)gnss->packetUBXNAVPVT->data.lon/10000000.0;
         GPSMeas(intStatePriori.segment<2>(4), ll, ll0, &hG, &dG);
         kG = P*hG.transpose() * (hG * P * hG.transpose() + RGPS).inverse();
         errState = errState + kG*dG;
         P = (I18 - kG * hG) * P;
 
-        vGPS << (double)gnss->getNedEastVel()/1000.0, (double)gnss->getNedNorthVel()/1000.0;
+        vGPS << (double)gnss->packetUBXNAVPVT->data.velE/1000.0, (double)gnss->packetUBXNAVPVT->data.velN/1000.0;
         GPSVelMeas(intStatePriori.segment<2>(7), vGPS, &hV, &dV);
         kV = P*hV.transpose() * (hV * P * hV.transpose() + RGPSVel).inverse();
         errState = errState + kV*dV;
