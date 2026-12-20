@@ -7,7 +7,7 @@ using namespace Eigen;
 extern Matrix3d I3;
 
 
-Matrix<double,18,18> StateTransition(Vector3d w, Vector3d a, Vector3d wP, Vector3d aP, Quaterniond q, Quaterniond qP) {
+Matrix<double,18,18> StateTransition(const Vector3d& w, const Vector3d& a, const Vector3d& wP, const Vector3d& aP, const Quaterniond& q, const Quaterniond& qP) {
     Quaterniond qAvg = QuaternionAverage(qP, q);
     Matrix3d wx = -SkewSymmetric((wP+w)/2.0);
     Matrix3d Cbif = ((-Quat2DCM(q)*SkewSymmetric(aP)) + (-Quat2DCM(qP)*SkewSymmetric(a)))/2.0;
@@ -22,7 +22,7 @@ Matrix<double,18,18> StateTransition(Vector3d w, Vector3d a, Vector3d wP, Vector
     return F;
 }
 
-Vector<double,10> InertialIntegration(Vector<double,10> x, Vector3d wRaw, Vector3d wBias, Vector3d aRaw, Vector3d aBias, double dt) {
+Vector<double,10> InertialIntegration(const Vector<double,10>& x, const Vector3d& wRaw, const Vector3d& wBias, const Vector3d& aRaw, const Vector3d& aBias, double dt) {
     double dt2 = dt/2.0;
     Matrix4d I4 = Matrix4d::Identity();
     Vector3d w = wRaw - wBias;

@@ -9,57 +9,61 @@ uint8_t usbTxBuf2[256];
 Matrix3d I3 = Matrix3d::Identity();
 
 
-void print_matrix2(Eigen::MatrixXd X)
+void print_matrix2(const Eigen::MatrixXd& X)
 {
-    static uint16_t bufLen = 0;
+    // snprintf with the space left, so a large matrix is cut short instead of overrunning usbTxBuf2
+    const size_t size = sizeof(usbTxBuf2);
+    size_t bufLen = 0;
+    usbTxBuf2[0] = '\0';
 
-    static uint8_t nrow = X.rows();
-    static uint8_t ncol = X.cols();
-    for (static uint8_t i = 0; i < nrow; i++)
+    const uint8_t nrow = X.rows();
+    const uint8_t ncol = X.cols();
+    for (uint8_t i = 0; i < nrow && bufLen < size; i++)
     {
-        bufLen += sprintf((char *)usbTxBuf2 + bufLen, "[");
+        bufLen += snprintf((char *)usbTxBuf2 + bufLen, size - bufLen, "[");
 
-        for (static uint8_t j = 0; j < ncol; j++)
+        for (uint8_t j = 0; j < ncol && bufLen < size; j++)
         {
-            bufLen += sprintf((char *)usbTxBuf2 + bufLen, "%.5f", X(i, j));
+            bufLen += snprintf((char *)usbTxBuf2 + bufLen, size - bufLen, "%.5f", X(i, j));
 
-            if (j < ncol - 1)
-                bufLen += sprintf((char *)usbTxBuf2 + bufLen, ",");
+            if (j < ncol - 1 && bufLen < size)
+                bufLen += snprintf((char *)usbTxBuf2 + bufLen, size - bufLen, ",");
         }
-        bufLen += sprintf((char *)usbTxBuf2 + bufLen, "]\n");
+        if (bufLen < size)
+            bufLen += snprintf((char *)usbTxBuf2 + bufLen, size - bufLen, "]\n");
     }
     SerialPrintln(usbTxBuf2);
 }
 
-Quaterniond QuaternionAverage(Quaterniond q1, Quaterniond q2)
+Quaterniond QuaternionAverage(const Quaterniond& q1, const Quaterniond& q2)
 {
     if ((q1.coeffs() - q2.coeffs()).cwiseAbs().maxCoeff() < 1e-4)
         return q1;
 
-    static Quaterniond r = q1.conjugate() * q2;
-    // print_matrix2(r.coeffsScalarFirst());
-    static double uMag = fabs(2.0 * acos(r.w()));
-    static Vector3d u = r.vec() * (uMag / sin(uMag / 2.0));
-    r = Quaterniond(cos(uMag / 4.0), u / uMag * sin(uMag / 4.0));
+    const Quaterniond rel = q1.conjugate() * q2;
+    // print_matrix2(rel.coeffsScalarFirst());
+    const double uMag = fabs(2.0 * acos(rel.w()));
+    const Vector3d u = rel.vec() * (uMag / sin(uMag / 2.0));
+    const Quaterniond r(cos(uMag / 4.0), u / uMag * sin(uMag / 4.0));
 
     return (q1 * r).normalized();
 }
 
-Matrix3d SkewSymmetric(Vector3d v)
+Matrix3d SkewSymmetric(const Vector3d& v)
 {
     return Matrix3d{ {0, -v(2), v(1)},
                     {v(2), 0, -v(0)},
                     {-v(1), v(0), 0} };
 }
 
-Matrix3d Quat2DCM(Quaterniond q) {
+Matrix3d Quat2DCM(const Quaterniond& q) {
     // return Matrix3d { {q.w()*q.w() + q.x()*q.x() - q.y()*q.y() - q.z()*q.z(),     2*(q.x()*q.y() - q.w()*q.z()),                  2*(q.x()*q.z() + q.w()*q.y())},
     //                 {2*(q.x()*q.y() + q.w()*q.z()),                  q.w()*q.w() - q.x()*q.x() + q.y()*q.y() - q.z()*q.z(),      2*(q.y()*q.z() - q.w()*q.x())},
     //                 {2*(q.x()*q.z() - q.w()*q.y()),                              2*(q.y()*q.z() + q.w()*q.x()),         q.w()*q.w() - q.x()*q.x() - q.y()*q.y() + q.z()*q.z()}};
     return Matrix3d { 2.0*q.vec()*q.vec().transpose() + I3*(q.w()*q.w() - q.vec().transpose()*q.vec()) - (2*q.w() * SkewSymmetric(-q.vec())) };
 }
 
-Vector3d dllh2denu(Vector3d llh0, Vector3d llh) {
+Vector3d dllh2denu(const Vector3d& llh0, const Vector3d& llh) {
     const double a = 6378137.0;
     const double b = 6356752.3142;
     const double e2 = 1.0 - (b / a) * (b / a);
